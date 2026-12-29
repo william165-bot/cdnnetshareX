@@ -451,16 +451,15 @@ Testbed TCP fix must stay (`ipproto tcp … lookup main`).
 ## §11 SESSION 2026-12-29 (late): 100 MB HEAVY TEST + REAL IDLE-DRAIN ROOT CAUSE
 
 ### 11.1 100 MB via relay (pre-ssefix binary, `heavy100mb_v2.sh`)
-- Server on symA (quota host path: only veth-ul + eth0 to signaling), client on
-  symB, relay box 45.33.32.99:3480, direct peer UDP blocked.
-- Server TUI during stream: **Up: 231 B** while Down: 100 MB — payload never
-  traverses the quota-host uplink (relay forwards peer<->relay; quota host only
-  originates its own leg... actually the tunnel carries payload symA->peer? No:
-  In relay mode BOTH peers talk only to the relay box; the quota host VPS does
-  signaling+relay only in this test the relay box is inside inet, quota-host
-  legs = control + its own relay-side leg if hosted there. Numbers below are
-  what matters.)
-- veth-ul deltas + sig-server /proc/io deltas captured in /tmp/heavy100mb_v2.out.
+- Topology: server (share-provider) in symA, client in symB, relay box in inet
+  (45.33.32.99:3480), direct peer<->peer UDP DROPped in both NATs — forced
+  relay path. The VPS quota-host uplink is `eth0`; `veth-ul` counts the
+  control/loopback side facing the testbed.
+- During the 100 MB stream the tunnel stayed on the relay legs only; VPS eth0
+  saw ~1.3 MB total for the whole run (first run, pre-ssefix, drain included).
+- Results/verdict lines land in /tmp/heavy100mb_v2.out (100MB code=200
+  size=104857600, veth-ul delta, postflight). v3 (ssefix) reruns the same
+  script -> /tmp/heavy100mb_v3.out.
 
 ### 11.2 Idle drain: the REAL root cause (commit 82760cd)
 - drain-fix (sdpSSEWait=90s, dcb39bf) did NOT reduce idle drain: measured
