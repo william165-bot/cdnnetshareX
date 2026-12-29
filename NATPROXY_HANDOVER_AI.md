@@ -357,3 +357,93 @@ through the relay-assisted path. Suggested test on the VPS testbed:
   dropped).
 * `natproxy/golib/webrtc/peer.go` — optional pion trace logger behind
   `NP_ICE_TRACE=1` (ice=Trace, pc/sctp=Debug).
+
+---
+
+## 10. SESSION 2026-12-29 (evening): RELAY PATH WORKS END-TO-END ✅
+
+The owner redirected to the **relay method** ("relay as directory, not pipe").
+That method is now **verified working end-to-end** on the VPS testbed, with
+real payload and near-zero quota-host bytes.
+
+### 10.1 What was broken (found + fixed)
+
+**Bug A — testbed only (explains the old "data plane empty" mystery):**
+After the userspace sequential NAT (`nat_tun.sh`) installed the policy rule
+
+    ip rule add from 10.95.0.0/24 table 100      # table 100 = 45.33.32.0/24 dev tun0
+
+*all* traffic (TCP included) from the peer namespaces went into `tun0`, but
+`seqnat.py` only handles UDP (proto 17). So the server's TCP dial to the
+simulated-internet httpd was black-holed → `curl --socks5 …` returned EOF/0
+bytes even though ICE was connected and Channels ready. The old note
+"data plane not verified" was this testbed bug, not a tunnel bug.
+
+Fix (testbed): let TCP use the main table:
+
+    ip netns exec natA ip rule add ipproto tcp from 10.95.0.0/24 table main priority 90
+    ip netns exec natB ip rule add ipproto tcp from 10.94.0.0/24 table main priority 90
+
+After that the *punch* path also returns `HTTP 200` (5 B, 6.5 ms) — i.e. the
+control **and** data plane of the direct sym↔sym punch do work once the
+testbed is right.
+
+**Bug B — relay (real code fix, in `signaling-server/relay.go`):**
+The relay kept ONE address per role per session. The server, right after a
+client connects, re-creates its PeerConnection group (new socket → new
+ephemeral source port) and re-registers the SAME session id. That overwrote
+the relay's server address, so the client's packets were forwarded to the
+fresh idle socket → ICE went `disconnected` ~20 s later → data died.
+
+Fix: keep a small set (up to 8) of recent addresses per role per session and
+forward each inbound datagram to **all** live opposite-role addresses
+(`touchPeer` / `livePeers`, `relayMaxPeersPerRole`). Stale entries expire by
+`relaySessionTTL`. This is backward-compatible with the wire format.
+
+Built + deployed: `/opt/natproxy/sig-server` (md5 698ee040…) on the VPS,
+`systemctl restart natproxy-signaling`, service `active`, relay `:3478` up.
+
+### 10.2 Verified results (relay method, direct peer UDP BLOCKED)
+
+Testbed: `symA 10.95.0.2 → natA 45.33.32.10`, `symB 10.94.0.2 → natB
+45.33.32.20`, simulated internet `inet 45.33.32.99` hosts the STUN (3478) and
+a **separate relay box** (`/tmp/sig-server-fixed -relay 45.33.32.99:3480`);
+direct `peer↔peer` UDP DROPped in both NATs so the ONLY path is the relay.
+Peers: `--use-relay --relay-addr 45.33.32.99:3480`, `npc=1 nc=1`.
+
+| Check | Result |
+|---|---|
+| Both sides register with relay (public mapped addrs) | ✅ server 45.33.32.10:35412, client 45.33.32.20:33053 |
+| ICE connected over the relay candidate | ✅ client 19:55:24, server 19:55:29 |
+| SOCKS5 listener on 127.0.0.1:10850 | ✅ up ~18 s |
+| HTTP 200 via SOCKS tunnel (direct P2P blocked) | ✅ |
+| 5 KB / 50 KB / 200 KB / 1 MB payload | ✅ HTTP 200, sizes exact (200000 B in 1.69 s; 1 MB in 7.6 s) |
+| 5 MB payload | ✅ 5 000 000 B, 39.4 s, ~127 KB/s |
+| Quota host carries payload? | ❌ NO — quota-host `veth-ul` delta 15 722 B for a **5 MB** transfer (control/keepalive only); relay box `br0` carried 5 828 566 B |
+
+The relay is a **directory + fallback pipe on a separate box**, never the
+quota host. Cost of the intro (signaling server `/proc/io`) stayed in the
+low-KB range (rchar ≈ 3.3 KB, wchar ≈ 2.6 KB deltas).
+
+### 10.3 How to reproduce (VPS)
+
+Scripts are in `/tmp` on 162.35.181.10: `relay_test4.sh` (block direct UDP,
+start separate relay box, server+client with `--use-relay --relay-addr`, curl
+tests, IO deltas), `measure5mb.sh` (5 MB + interface counters),
+`bighttp.py` (`45.33.32.99:8081/<N>` returns N bytes).
+Notes: relay box must be reachable at a public address that the peers' NAT
+allows (i.e. on the simulated internet, not the VPS host IP); otherwise the
+relay records private `10.x` source addresses and cannot forward.
+Testbed TCP fix must stay (`ipproto tcp … lookup main`).
+
+### 10.4 Caveats / not yet done
+* The relay fallback still forwards **all** packets to every live address of
+  the other role (≤8) — fine for 1 PC; if many PCs share a session id, cap or
+  key by PC index (each PC already gets its own session id from
+  `deriveSessionID`, so usually 1 address per side).
+* Bandwidth through the relay ≈ 127 KB/s in this cosim (userspace seqnat +
+  single-threaded relay) — not a protocol limit.
+* Punch path still works too (control + data now proven) — keep it as the
+  zero-relay-bytes option for sequential symmetric NATs.
+* Signaling systemd unit must stay up (restarted with the fixed binary; still
+  `Restart=always`, enabled).
