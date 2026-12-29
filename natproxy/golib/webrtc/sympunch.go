@@ -141,8 +141,8 @@ func newSymPunchWithSamples(conn net.PacketConn, remoteSDP string, extra []int, 
 
 	// Extract ICE credentials. Without a USERNAME the peer's UDPMux drops the
 	// packet outright; without MESSAGE-INTEGRITY the ICE agent drops it.
-	remoteUfrag, remotePwd := extractICESecret(remoteSDP, "a=ice-ufrag")
-	_, _ = extractICESecret(remoteSDP, "a=ice-pwd")
+	remoteUfrag, _ := extractICESecret(remoteSDP, "a=ice-ufrag")
+	remotePwd, _ := extractICESecret(remoteSDP, "a=ice-pwd")
 	localUfrag, _ := extractICESecret(localSDP, "a=ice-ufrag")
 	username := ""
 	if remoteUfrag != "" && localUfrag != "" {

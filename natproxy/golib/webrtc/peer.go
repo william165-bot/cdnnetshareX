@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"math/rand"
 
 	ice "github.com/pion/ice/v4"
+	"github.com/pion/logging"
 	"github.com/pion/stun/v2"
 	pionwebrtc "github.com/pion/webrtc/v4"
 
@@ -83,6 +85,19 @@ func newPeerConnection(iceServers []string, protectFn func(int) bool, obfsKey []
 
 	se := pionwebrtc.SettingEngine{}
 	se.DetachDataChannels() // required for dc.Detach() to work
+
+	// Optional pion-level trace logging (NP_ICE_TRACE=1) to diagnose why
+	// inbound connectivity checks are dropped by the ICE agent.
+	if os.Getenv("NP_ICE_TRACE") != "" {
+		lf := logging.NewDefaultLoggerFactory()
+		lf.DefaultLogLevel = logging.LogLevelTrace
+		lf.ScopeLevels = map[string]logging.LogLevel{
+			"ice":  logging.LogLevelTrace,
+			"pc":   logging.LogLevelDebug,
+			"sctp": logging.LogLevelDebug,
+		}
+		se.LoggerFactory = lf
+	}
 
 	// --- Phase 1: SettingEngine hardening ---
 	se.SetDTLSInsecureSkipHelloVerify(*peerCfg.DTLSSkipVerify)

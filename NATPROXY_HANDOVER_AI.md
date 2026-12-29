@@ -178,3 +178,182 @@ relay could not be measured in this testbed; needs a real second host.
 * `natproxy/golib/webrtc/server.go` — store localSDP, arm puncher after answer.
 * `natproxy/natproxy-cli/cmd/connect.go` — stream logs early in `-v` so
   StartClient failures are diagnosable.
+
+---
+
+## 8. SESSION 2026-12-29 (later still): sym↔sym PROVEN once — then the
+##    owner redirected to the RELAY method. READ THIS BEFORE TOUCHING CODE.
+
+### 8.1 What was achieved (and the exact conditions)
+
+A genuine **symmetric↔symmetric** connection was observed on the VPS
+testbed, with the relay path blocked (so the only possible path was a
+direct hole punch):
+
+```
+sympunch: armed for [45.33.32.10] (1500 targets, ..., pwdLen=32)
+webrtc server: ICE state: connected
+webrtc client: ICE state: connected
+webrtc server: SOCKS5 listening on 127.0.0.1:10850
+all 1 channels reported (1 ready, 0 failed)
+Clients: 1 | holepunch | PCs: 1 | DC: 1 | Streams: 1
+```
+
+**But** it only worked after TWO things were fixed, and it was still
+conditional on a tuned testbed. Details:
+
+#### (a) THE BUG THAT BLOCKED EVERYTHING (fixed, must keep)
+`newSymPunchWithSamples` extracted the ICE password from the **wrong**
+SDP line:
+
+```go
+remoteUfrag, remotePwd := extractICESecret(remoteSDP, "a=ice-ufrag") // BUG
+_, _ = extractICESecret(remoteSDP, "a=ice-pwd")                      // ignored
+```
+
+`extractICESecret` returns `("", key)` on failure — so `remotePwd` ended
+up as the literal string `"a=ice-ufrag"` (11 chars, which is exactly the
+`pwdLen=11` that every log line showed; a real ICE pwd is 32+ chars).
+Every sprayed packet was therefore signed with the wrong
+MESSAGE-INTEGRITY key and pion's ICE agent dropped all of them:
+
+```
+ice WARNING: Discard message from (45.33.32.20:30491), integrity check failed
+```
+
+Fix (in this repo): extract `a=ice-ufrag` and `a=ice-pwd` into
+**separate** variables. After the fix logs show `pwdLen=32` and ICE
+connects.
+
+**Diagnostic that exposed it** (keep it, it's the single most useful
+debugging knob): set `NP_ICE_TRACE=1` in the environment and
+`peer.go` installs a pion `logging.DefaultLoggerFactory` at Trace level
+(`ice`=Trace, `pc`/`sctp`=Debug). Without this you see nothing from
+pion — the discard is silent at the app layer. Look for
+`ice WARNING: ... integrity check failed`.
+
+#### (b) The testbed had to be tuned — and this is a REAL limitation
+Even with a valid puncher, the punch only lands when the two NATs'
+**port-allocation offsets cancel**. If NAT-A maps `p -> p+α` and NAT-B
+maps `q -> q+β`, a packet from A reaches B only when `α + β = 0`.
+
+Measured on the testbed with `seqnat.py` (userspace **sequential**
+symmetric NAT over TUN, see 8.2):
+* `α = +1004` (A base 31000), `β = -1004` (B base 28993) → **496 exact
+  fixed points**, ~6k inbound packets accepted by the NAT, then connected.
+* β is **±1 sensitive**: with B base 28992 β alternated -1004/-1005 and
+  the fixed-point count dropped to **0** → no connection.
+* With `iptables SNAT --random` (true per-destination random) the
+  cross-match probability is ~1/N² → a lottery; no window size fixes it.
+* Defaults are `6 PeerConnections × 6 channels`, which spreads the spray
+  and exhausts a small NAT pool. The passing run used
+  `--num-peer-connections 1 --num-channels 1`.
+
+⇒ Verdict: the **sequential** symmetric-NAT case is proven but
+fragile/conditional. The **random** symmetric-NAT case is NOT solved by
+spraying, and no amount of window tuning will solve it.
+
+### 8.2 seqnat.py — userspace sequential symmetric NAT (test tool)
+`/tmp/seqnat.py` on the VPS (source kept in the workspace `tmp/seqnat.py`,
+NOT in this repo). Why it exists: Linux `iptables SNAT --random` picks
+pseudo-random ports, so nothing can cross-match; real symmetric NATs
+often allocate **sequentially**, which is what the puncher's
+"sequential stride" classifier predicts. It gives every
+`(src ip, src port, dst ip, dst port)` tuple a new external port from a
+strictly increasing counter (base 31000 for natA, 28993 for natB) and
+only accepts inbound from a (dst ip, dst port) it has actually sent to
+(port-restricted). Notes: needs `poll()` (not `select()` — 1024-fd cap,
+the sweep uses 1500+ sockets) and a raised `RLIMIT_NOFILE`.
+
+### 8.3 Testbed layout (VPS 162.35.181.10)
+Namespaces: `inet natA natB symA symB`. natA = 10.95.0.1 + 45.33.32.10,
+natB = 10.94.0.1 + 45.33.32.20, simulated internet `inet` = 45.33.32.99
+(runs its own STUN on 3478/3479 + optional httpd on 8080). Peers symA
+10.95.0.2, symB 10.94.0.2. Bogon filter excludes 198.51.100.0/24 so
+45.33.32.0/24 was used. Host route: `45.33.32.0/24 via 172.30.0.2 dev
+veth-ul`. Relay (162.35.181.181:3478) is deliberately DROPped in the
+peer namespaces to make the test honest.
+Scripts on the VPS: `net_setup2.sh`, `nat_tun.sh`, `bringup.sh`,
+`seqnat.py`, `stun_srv.py`, `punch_probe.py`, `rA1.sh`, `rB1.sh`.
+
+### 8.4 what is NOT verified yet (be honest in the next session)
+* **Data plane**: `curl --socks5 127.0.0.1:10850 http://45.33.32.99:8080/`
+  returned **empty** at the end of the session. Control plane is up
+  (`Streams: 1`), but no HTTP body was seen crossing the tunnel. This is
+  the one open question on the punch path.
+* Everything was tested with `--num-peer-connections 1 --num-channels 1`
+  only.
+* VPS test artifacts (namespaces, seqnat, sim STUN, host route) are still
+  in place — not cleaned up. Signaling (`natproxy-signaling`) is
+  untouched and still active. NEVER stop it / power off the VPS.
+
+---
+
+## 9. ⚠️ DIRECTION CHANGE — DO THE RELAY METHOD, NOT PORT GUESSING
+
+The owner's actual goal (restated 2026-12-29 evening):
+
+> "the aim was to use relay instead of this port guessing stress"
+> "make sure it works symmetric to symmetric NAT at least few kbs"
+
+So: **de-prioritise the 1500-port spray.** It is a lottery that only
+pays off on sequential symmetric NATs and costs a lot of packets. The
+relay-assisted path is the reliable one, and the goal is to keep the
+**quota-limited host at ~zero bytes of user data** while still
+connecting sym↔sym.
+
+### 9.1 The technique (relay = directory, not pipe)
+1. Both sides register with the relay (already exists:
+   `registerRelay(udpConn, relayAddr, sessionID, isServer)` in
+   `peer.go`, called on the raw socket before obfs wrapping).
+2. The relay records `sessionID -> {addrServer, addrClient}` and hands
+   **each side the other's observed address**. Cost: a few hundred bytes.
+3. Each side then sends **directly to the one address the relay gave
+   it**. That outbound packet opens the NAT pinhole; the reply comes
+   back through the same pinhole.
+4. Payload then flows peer-to-peer. The relay sees nothing after step 2.
+
+Why this beats spraying: it does not depend on the NAT's port-allocation
+pattern at all (the relay tells you the exact address to hit), it is
+robust to ±1 port offsets, and it costs a handful of packets instead of
+1500 per sweep.
+
+Existing plumbing: `--relay-addr host:port` (server) puts the relay
+address into the connection code; the client reads it from the code;
+`relayAddr = deriveRelayAddr(cfg.SignalingURL)` exists as a default.
+What is **missing** is the **rendezvous**: the relay must exchange the
+two observed addresses keyed by `sessionID`. Implement that, then the
+spray window in `sympunch.go` can shrink to: "send to the address the
+relay gave me".
+
+### 9.2 What "at least a few kbs" means / how to test it
+Goal: a sym↔sym connection that actually carries a few KB of payload
+through the relay-assisted path. Suggested test on the VPS testbed:
+* keep the 2 different public IPs (natA 45.33.32.10 / natB 45.33.32.20);
+* run a tiny TCP echo/httpd inside `inet` (45.33.32.99:8080);
+* from symB: `curl --socks5 127.0.0.1:10850 http://45.33.32.99:8080/`
+  and confirm a body comes back (this is the still-unverified step);
+* measure bytes on the relay/signaling side to prove the quota host is
+  not carrying payload.
+
+### 9.3 Other possible means to try (in order)
+1. **Relay rendezvous + single known-address punch** — primary, above.
+2. **Relay-carries-data fallback** — if both sides are behind
+   address-restricted NATs whose mapping goes stale, a true relay
+   forwarding path (payload through a separate unlimited host) is the
+   only reliable option. Cost is bytes on that host, not the quota host.
+3. **ICE-TCP / port prediction** — already partially present
+   (`SeSet ICETCPMux`, passive TCP listener). Try TCP candidates when
+   UDP punching fails.
+4. **UPnP/NAT-PMP/PCP** — `injectPortMappedCandidate` exists in
+   `peer.go`; a mapping request can bypass the symmetric problem
+   entirely on routers that support it.
+5. **Parallel peerconnections are a trap** — 6×6 spreads the spray and
+   exhausts small NAT pools; prefer 1×1 for punch attempts.
+
+### 9.4 Files changed this session (committed)
+* `natproxy/golib/webrtc/sympunch.go` — **fix**: extract `a=ice-pwd`
+  (was reading `a=ice-ufrag` → wrong MESSAGE-INTEGRITY key, all spray
+  dropped).
+* `natproxy/golib/webrtc/peer.go` — optional pion trace logger behind
+  `NP_ICE_TRACE=1` (ice=Trace, pc/sctp=Debug).
