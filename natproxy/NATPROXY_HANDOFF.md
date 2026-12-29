@@ -1,5 +1,12 @@
 # NATProxy Zero-Host Internet Sharing — Full Handoff & Reproduction Guide
 
+> ⚠️ **SIGNALING SERVER MUST STAY ALWAYS ON.** It runs on the VPS as a systemd service
+> (`natproxy-signaling.service`) that auto-starts on boot and self-restarts if killed.
+> NEVER `systemctl stop` it or shut down the VPS — every connection needs it for the P2P intro.
+> If you ever do stop it for testing, IMMEDIATELY restart: `systemctl start natproxy-signaling`.
+> Repo: https://github.com/william165-bot/cdnnetshareX
+
+
 > **Audience:** A future AI agent or engineer picking this up cold.
 > **Purpose of this doc:** Explain the AIM, what was ACHIEVED, the exact TEST methodology
 > (including how to build a real symmetric NAT), and all operational gotchas learned.
@@ -209,3 +216,32 @@ Expected: 8 MB downloaded, host signaling IO stays in tens-of-KB → P2P confirm
 ---
 
 *Document generated 2026-12-29. All numeric results above were measured live, not estimated.*
+
+---
+
+## 9. SIGNALING SERVICE (deployed on user's VPS — KEEP ALWAYS ON)
+
+Deployed as systemd unit `natproxy-signaling.service` on VPS `162.35.181.10`:
+- Binary: `/opt/natproxy/sig-server`
+- Unit: `/etc/systemd/system/natproxy-signaling.service`
+- Ports: 5601 (signaling), 5602 (discovery), 3478 (UDP relay, unused unless --use-relay)
+- Behavior: `Restart=always`, enabled at boot, self-heals if killed (verified live).
+- Logs: `/var/log/natproxy-sig.log`
+
+Commands:
+```bash
+systemctl status natproxy-signaling     # check it's active
+systemctl restart natproxy-signaling    # restart after config change
+journalctl -u natproxy-signaling -f     # follow logs
+```
+
+**RULE: never stop this service or power off the VPS.** Every P2P connection needs it for the
+~85 KB introduction handshake. If stopped during testing, immediately `systemctl start` it again.
+
+App `.env` already points to it:
+```
+SIGNALING_URL=http://162.35.181.10:5601
+DISCOVERY_URL=http://162.35.181.10:5602
+```
+
+Repo: https://github.com/william165-bot/cdnnetshareX

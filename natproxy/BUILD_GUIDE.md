@@ -1,5 +1,12 @@
 # 📦 NATPROXY PATCHED — Build Guide (Symmetric-NAT Bypass Edition)
 
+> ⚠️ **SIGNALING SERVER MUST STAY ALWAYS ON.** It runs on the VPS as a systemd service
+> (`natproxy-signaling.service`) that auto-starts on boot and self-restarts if killed.
+> NEVER `systemctl stop` it or shut down the VPS — every connection needs it for the P2P intro.
+> If you ever do stop it for testing, IMMEDIATELY restart: `systemctl start natproxy-signaling`.
+> Repo: https://github.com/william165-bot/cdnnetshareX
+
+
 This is the **natproxy** app with MY patches baked in, pre-configured for your VPS.
 You build the APK yourself. Everything you need is here.
 

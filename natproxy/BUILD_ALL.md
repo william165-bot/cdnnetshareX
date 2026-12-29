@@ -1,5 +1,12 @@
 # Build All Platforms — Quick Reference
 
+> ⚠️ **SIGNALING SERVER MUST STAY ALWAYS ON.** It runs on the VPS as a systemd service
+> (`natproxy-signaling.service`) that auto-starts on boot and self-restarts if killed.
+> NEVER `systemctl stop` it or shut down the VPS — every connection needs it for the P2P intro.
+> If you ever do stop it for testing, IMMEDIATELY restart: `systemctl start natproxy-signaling`.
+> Repo: https://github.com/william165-bot/cdnnetshareX
+
+
 ## Prereqs (one-time)
 - Flutter SDK stable + `flutter doctor` green
 - Android Studio (SDK+NDK), Java 17
