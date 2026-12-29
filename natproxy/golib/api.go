@@ -597,7 +597,7 @@ func StartServer(settingsJSON string) (string, error) {
 			}
 
 			applog.Infof("Waiting for client SDP answers on session %s (SSE)...", sid)
-			sseCtx, sseCancel := context.WithTimeout(serverCtx, sdpPollTimeout)
+			sseCtx, sseCancel := context.WithTimeout(serverCtx, sdpSSEWait)
 			sdpAnswersRaw, err := signaling.WaitSDPAnswersSSE(sseCtx, sigURL, sid, nil)
 			sseCancel()
 			if err != nil {
@@ -2689,6 +2689,16 @@ func startServerGroupWithSrflx(npc int, iceServers []string, obfsKey []byte, rel
 
 // Poll for 25s before refreshing (NAT timeouts are ~30-60s)
 const sdpPollTimeout = 25 * time.Second
+
+// sdpSSEWait is how long we keep a single SSE answer stream open before
+// reconnecting. The signaling server emits a ": keepalive" comment every 90s,
+// so waiting at least that long keeps the stream alive and avoids a
+// reconnect + full offer re-POST every 25s. That 25s cycle was the source of
+// the ~19 KB/min idle drain on the quota host (one extra TCP connection and
+// an offer re-POST per cycle). The STUN keepalive on the raw socket still
+// refreshes the NAT mapping every 20s, so a longer SSE wait does not let the
+// NAT mapping go stale.
+const sdpSSEWait = 90 * time.Second
 
 // pollForSDPAnswers polls for a multi-SDP answer (JSON array) with timeout.
 // Used as fallback when SSE delivery fails.

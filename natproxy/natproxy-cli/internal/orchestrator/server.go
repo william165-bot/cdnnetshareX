@@ -266,7 +266,7 @@ func (s *ServerOrchestrator) StartServer() (string, error) {
 			}
 
 			applog.Infof("Waiting for client SDP answers on session %s (SSE)...", sid)
-			sseCtx, sseCancel := context.WithTimeout(context.Background(), sdpPollTimeout)
+			sseCtx, sseCancel := context.WithTimeout(context.Background(), sdpSSEWait)
 			sdpAnswers, err := signaling.WaitSDPAnswersSSE(sseCtx, sigURL, sid, nil)
 			sseCancel()
 			if err != nil {
@@ -865,6 +865,11 @@ func validateSignalingURL(sigURL string) error {
 
 // Poll for 25s before refreshing (NAT timeouts are ~30-60s)
 const sdpPollTimeout = 25 * time.Second
+
+// sdpSSEWait keeps one SSE answer stream open as long as the server's
+// 90s ": keepalive" cadence. Reconnecting every 25s caused a TCP connect +
+// full offer re-POST each cycle (~19 KB/min idle drain on the quota host).
+const sdpSSEWait = 90 * time.Second
 
 // pollForSDPAnswers polls the signaling server for SDP answers (JSON array).
 // Returns the parsed []string of SDP answers, or error on timeout.
