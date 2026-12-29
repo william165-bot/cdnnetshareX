@@ -41,6 +41,12 @@ const (
 
 var httpClient = &http.Client{Timeout: httpTimeout}
 
+// sseHTTPClient is used for long-lived Server-Sent-Event streams. Unlike
+// httpClient it has no overall Timeout (which would abort the stream after
+// 20s, forcing a reconnect + offer/answer re-POST every cycle = idle drain on
+// the quota host). The per-call context deadline governs how long we wait.
+var sseHTTPClient = &http.Client{}
+
 type peerInfo struct {
 	IP   string `json:"ip"`
 	Port int    `json:"port"`
@@ -501,7 +507,7 @@ func PostSDPAnswersCtx(ctx context.Context, signalingURL, sessionID string, sdps
 // Callers should fall back to pollForSDPAnswers if this errors.
 func WaitSDPAnswersSSE(ctx context.Context, signalingURL, sessionID string, client *http.Client, obfsKey ...[]byte) ([]string, error) {
 	if client == nil {
-		client = httpClient
+		client = sseHTTPClient
 	}
 
 	url := fmt.Sprintf("%s/session/%s/answer/stream", signalingURL, sessionID)
@@ -578,7 +584,7 @@ func WaitSDPAnswersSSE(ctx context.Context, signalingURL, sessionID string, clie
 // the stream ends or ctx is cancelled.
 func StreamSDPOffers(ctx context.Context, signalingURL, sessionID string, client *http.Client, obfsKey ...[]byte) (<-chan []string, error) {
 	if client == nil {
-		client = httpClient
+		client = sseHTTPClient
 	}
 
 	url := fmt.Sprintf("%s/session/%s/offer/stream", signalingURL, sessionID)
