@@ -480,3 +480,16 @@ Testbed TCP fix must stay (`ipproto tcp … lookup main`).
 - dcb39bf sdpSSEWait 90s (api.go, cli orchestrator)
 - de6e3d9 app defaults -> VPS (162.35.181.10) + SERVER_USE_RELAY=true (env + regenerated env_config.dart; relay addr auto-derives :3478 via deriveRelayAddr)
 - 82760cd sseHTTPClient fix (the real drain killer)
+
+### 11.4 VERIFIED FINAL NUMBERS (v3 = ssefix binary, /tmp/heavy100mb_v3.out)
+- 100 MB relay-path: `code=200 size=104,857,600 t=809.9s speed=129 KB/s`,
+  postflight 200 — tunnel intact after full transfer.
+- Quota-host link (veth-ul) delta for the WHOLE run: **117,751 B** (rx 67,380 /
+  tx 50,371) => 8.7 KB/min under load, ~0.11% of payload. Zero payload bytes on
+  quota path (server TUI Up: 231 B while Down: 100 MB).
+- Idle drain: 21,138 -> **3,760 B/min** (5.6x), TIME_WAIT 34 -> 10.
+- Comparison v2 (drain-fix) run: 285,508 B total = pure 21 KB/min drain; so the
+  sseHTTPClient fix removed ~170 KB of control overhead per 100 MB.
+- Residual ~4-9 KB/min is the 90s SSE re-POST renegotiation loop + STUN
+  keepalives; future optimization: skip re-POST when no ICE change (etag/
+  generation check) to push idle toward ~1 KB/min.
