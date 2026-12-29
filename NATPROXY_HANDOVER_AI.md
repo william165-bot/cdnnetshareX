@@ -493,3 +493,19 @@ Testbed TCP fix must stay (`ipproto tcp … lookup main`).
 - Residual ~4-9 KB/min is the 90s SSE re-POST renegotiation loop + STUN
   keepalives; future optimization: skip re-POST when no ICE change (etag/
   generation check) to push idle toward ~1 KB/min.
+
+## §12 APP WIRING AUDIT (relay path, Flutter -> golib)
+Full chain verified:
+- UI: server_settings_screen has 'UDP Relay Fallback' switch (holepunch section
+  only, ~line 809) + conditional 'Relay host:port (optional)' field (~927).
+- Persist: settings_service load/save `server_useRelay` + `server_relayAddr`.
+- Model: ServerSettings ctor/copyWith/toJson/fromJson carry both fields;
+  default = EnvConfig.SERVER_USE_RELAY (now true in shipped env_config.dart).
+- Bridge: server_screen jsonEncode(_settings.toJson()) -> PlatformBridge.
+  startServer/startServerManual -> gomobile StartServer/StartServerManual.
+- Go: holepunch path honors cfg.RelayAddr else deriveRelayAddr(signaling :3478);
+  offer code embeds relay_addr; client reads info.RelayAddr automatically
+  (no client-side setting needed).
+- FIX (this commit): StartServerManual previously ignored cfg.RelayAddr and
+  always derived from signaling — now explicit addr wins (parity with
+  holepunch path). go build ./... RC=0 on VPS (/tmp/np/golib).

@@ -1087,10 +1087,15 @@ func StartServerManual(settingsJSON string) (string, error) {
 
 	sessionID := generateUUID()
 
-	// Derive relay address if enabled
+	// Derive relay address if enabled (explicit addr wins, else signaling host)
 	var relayAddr string
 	if cfg.UseRelay {
-		relayAddr = deriveRelayAddr(cfg.SignalingURL)
+		if cfg.RelayAddr != "" {
+			relayAddr = cfg.RelayAddr
+			applog.Infof("Manual: UDP relay fallback using explicit addr: %s", relayAddr)
+		} else {
+			relayAddr = deriveRelayAddr(cfg.SignalingURL)
+		}
 		if relayAddr != "" {
 			applog.Infof("Manual: relay fallback enabled: %s", relayAddr)
 		}
