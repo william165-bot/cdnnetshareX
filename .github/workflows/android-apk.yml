@@ -45,12 +45,13 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: natproxy/golib/go.sum
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Setup Android NDK
         run: |
-          yes | sdkmanager --install "ndk;${{ env.NDK_VERSION }}"
+          # Runner already ships an Android SDK; setup-android action is not
+          # needed (and fails on the removed 'tools' package). Just accept
+          # licenses and install the pinned NDK.
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${{ env.NDK_VERSION }}" "platform-tools" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
 
       - name: Install gomobile
