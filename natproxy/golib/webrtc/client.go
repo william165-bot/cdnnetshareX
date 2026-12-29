@@ -22,7 +22,10 @@ import (
 type Client struct {
 	pc        *pionwebrtc.PeerConnection
 	muxCloser io.Closer // UDP mux socket (for cleanup)
+	punchConn net.PacketConn // mux-layer conn (obfs-aware) for symmetric punching
 	socketFD  int       // raw UDP socket fd (for deferred protect)
+	symPuncher *symPunch // double-symmetric NAT puncher (nil if not armed)
+	symSamples []int     // peer srflx ports aggregated across the group
 
 	sessions    []*smux.Session // one per data channel
 	nextSession atomic.Uint32   // round-robin counter
@@ -89,6 +92,10 @@ type ClientOptions struct {
 // server. Use DialStream for direct tunneling or ServeSocks5 for SOCKS5 proxy.
 // If obfsKey is non-nil, all UDP traffic is obfuscated.
 // If relayAddr is non-empty, a relay candidate is injected as ICE fallback.
+// clientSymSamples carries group-aggregated peer srflx ports to the next
+// StartClient call (set by StartClientGroup before each call).
+var clientSymSamples []int
+
 func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool, obfsKey []byte, relayAddr string, sessionID string, opts ...ClientOptions) (*Client, string, error) {
 	var o ClientOptions
 	if len(opts) > 0 {
@@ -105,6 +112,8 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 	c := &Client{
 		pc:                   result.pc,
 		muxCloser:            result.closer,
+		punchConn:            result.punchConn,
+		symSamples:           clientSymSamples,
 		socketFD:             result.socketFD,
 		sessions:             make([]*smux.Session, 0, o.NumChannels),
 		connected:            make(chan struct{}),
@@ -142,6 +151,16 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 			result.closer.Close()
 		}
 		return nil, "", fmt.Errorf("set remote description: %w", err)
+	}
+
+	// Double-symmetric NAT breakthrough: spray STUN bursts from this socket
+	// across a bounded port window on the peer's public IP. The peer runs the
+	// same patch, so flows match anti-symmetrically and real ICE traffic
+	// starts through the established pinholes. Stops as soon as ICE connects.
+	symPuncher := newSymPunchWithSamples(c.punchConn, sdpOffer, c.symSamples)
+	if symPuncher != nil {
+		c.symPuncher = symPuncher
+		symPuncher.start()
 	}
 
 	if c.transportMode == TransportMediaStream {
@@ -205,7 +224,11 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 		switch state {
 		case pionwebrtc.ICEConnectionStateConnected, pionwebrtc.ICEConnectionStateCompleted:
 			c.iceAlive.Store(true)
+			if c.symPuncher != nil {
+				c.symPuncher.halt()
+			}
 		case pionwebrtc.ICEConnectionStateFailed:
+			if c.symPuncher != nil { c.symPuncher.halt() }
 			c.iceAlive.Store(false)
 			c.failedOnce.Do(func() { close(c.failed) })
 			if c.onReconnectNeeded != nil {
@@ -216,6 +239,7 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 				c.closeSessions()
 			}
 		case pionwebrtc.ICEConnectionStateClosed:
+			if c.symPuncher != nil { c.symPuncher.halt() }
 			c.iceAlive.Store(false)
 			c.failedOnce.Do(func() { close(c.failed) })
 			c.closeSessions()
@@ -513,6 +537,9 @@ func (c *Client) closeSessions() {
 
 // Stop tears down the client. Safe to call from multiple goroutines.
 func (c *Client) Stop() {
+	if c.symPuncher != nil {
+		c.symPuncher.halt()
+	}
 	c.stopOnce.Do(func() {
 		close(c.done)
 

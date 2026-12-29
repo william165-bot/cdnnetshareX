@@ -45,6 +45,7 @@ type peerConnResult struct {
 	pc         *pionwebrtc.PeerConnection
 	closer     io.Closer          // UDP socket (for cleanup)
 	rawConn    net.PacketConn     // underlying raw UDP socket (for STUN keepalive)
+	punchConn  net.PacketConn     // mux-layer conn (obfs-aware) for symmetric punching
 	publicIP   string             // STUN-discovered public IP (empty if STUN failed)
 	publicPort int                // STUN-discovered public port
 	localPort  int                // local UDP socket port (for srflx rport)
@@ -287,6 +288,7 @@ func newPeerConnection(iceServers []string, protectFn func(int) bool, obfsKey []
 		pc:         pc,
 		closer:     udpConn,
 		rawConn:    udpConn,
+		punchConn:  muxConn,
 		publicIP:   publicIP,
 		publicPort: publicPort,
 		localPort:  localPort,

@@ -102,7 +102,9 @@ func (g *ServerGroup) AcceptAnswers(answers []string) error {
 	if len(answers) != len(g.servers) {
 		return fmt.Errorf("expected %d answers, got %d", len(g.servers), len(answers))
 	}
+	allSamples := collectSrflxPorts(answers)
 	for i, srv := range g.servers {
+		srv.symSamples = allSamples
 		if err := srv.AcceptAnswer(answers[i]); err != nil {
 			return fmt.Errorf("accept answer PC %d: %w", i, err)
 		}
@@ -270,6 +272,7 @@ func StartClientGroup(npc int, sdpOffers []string, iceServers []string, protectF
 	if totalChannels == 0 {
 		totalChannels = 6
 	}
+	clientSymSamples = collectSrflxPorts(sdpOffers)
 	channelDist := distributeChannels(totalChannels, npc)
 
 	clients := make([]*Client, 0, npc)

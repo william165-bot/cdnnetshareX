@@ -58,6 +58,9 @@ type Server struct {
 	pc        *pionwebrtc.PeerConnection
 	muxCloser io.Closer          // UDP mux socket (for cleanup)
 	rawConn   net.PacketConn     // underlying raw UDP socket (for STUN keepalive)
+	punchConn net.PacketConn     // mux-layer conn (obfs-aware) for symmetric punching
+	symPuncher *symPunch         // double-symmetric NAT puncher (nil if not armed)
+	symSamples []int             // peer srflx ports aggregated across the group
 
 	sessions  []*smux.Session // one per data channel
 	connected chan struct{}   // closed when ALL data channels are open
@@ -151,6 +154,7 @@ func StartServer(iceServers []string, obfsKey []byte, relayAddr string, sessionI
 		pc:                   result.pc,
 		muxCloser:            result.closer,
 		rawConn:              result.rawConn,
+		punchConn:            result.punchConn,
 		sessions:             make([]*smux.Session, 0, o.NumChannels),
 		connected:            make(chan struct{}),
 		done:                 make(chan struct{}),
@@ -244,10 +248,15 @@ func StartServer(iceServers []string, obfsKey []byte, relayAddr string, sessionI
 		switch state {
 		case pionwebrtc.ICEConnectionStateConnected, pionwebrtc.ICEConnectionStateCompleted:
 			s.iceAlive.Store(true)
+			if s.symPuncher != nil {
+				s.symPuncher.halt()
+			}
 		case pionwebrtc.ICEConnectionStateDisconnected:
+			if s.symPuncher != nil { s.symPuncher.halt() }
 			s.iceAlive.Store(false)
 			applog.Warn("webrtc server: ICE disconnected (may recover)")
 		case pionwebrtc.ICEConnectionStateFailed, pionwebrtc.ICEConnectionStateClosed:
+			if s.symPuncher != nil { s.symPuncher.halt() }
 			s.iceAlive.Store(false)
 			s.failedOnce.Do(func() { close(s.failed) })
 			applog.Warn("webrtc server: ICE connection lost, closing smux sessions")
@@ -342,6 +351,12 @@ func (s *Server) AcceptAnswer(sdpAnswer string) error {
 	}
 	applog.Info("webrtc server: remote answer accepted")
 
+	// Double-symmetric NAT breakthrough (mirror of the client-side hook).
+	if sp := newSymPunchWithSamples(s.punchConn, sdpAnswer, s.symSamples); sp != nil {
+		sp.start()
+		s.symPuncher = sp
+	}
+
 	// Media transport setup is triggered by OnConnectionStateChange (connected)
 	// to ensure DTLS/SRTP is ready before sending RTP.
 
@@ -432,6 +447,9 @@ func (s *Server) closeSessions() {
 
 // Stop tears down the server.
 func (s *Server) Stop() {
+	if s.symPuncher != nil {
+		s.symPuncher.halt()
+	}
 	select {
 	case <-s.done:
 		return
