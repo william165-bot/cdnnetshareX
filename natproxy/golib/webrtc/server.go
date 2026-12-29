@@ -61,6 +61,7 @@ type Server struct {
 	punchConn net.PacketConn     // mux-layer conn (obfs-aware) for symmetric punching
 	symPuncher *symPunch         // double-symmetric NAT puncher (nil if not armed)
 	symSamples []int             // peer srflx ports aggregated across the group
+	localSDP  string             // our local SDP offer (for ICE ufrag in sympunch)
 
 	sessions  []*smux.Session // one per data channel
 	connected chan struct{}   // closed when ALL data channels are open
@@ -330,6 +331,10 @@ func StartServer(iceServers []string, obfsKey []byte, relayAddr string, sessionI
 		}
 	}
 
+	// Remember our local offer so the symmetric puncher can extract our local
+	// ICE ufrag (answer-side needs it for the USERNAME attribute).
+	s.localSDP = sdp
+
 	return s, sdp, nil
 }
 
@@ -352,7 +357,9 @@ func (s *Server) AcceptAnswer(sdpAnswer string) error {
 	applog.Info("webrtc server: remote answer accepted")
 
 	// Double-symmetric NAT breakthrough (mirror of the client-side hook).
-	if sp := newSymPunchWithSamples(s.punchConn, sdpAnswer, s.symSamples); sp != nil {
+	// Server is the ICE *controlling* side (it made the offer).
+	if sp := newSymPunchWithSamples(s.punchConn, sdpAnswer, s.symSamples, s.localSDP); sp != nil {
+		sp.controlling = true
 		sp.start()
 		s.symPuncher = sp
 	}

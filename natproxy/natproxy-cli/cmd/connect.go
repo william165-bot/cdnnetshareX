@@ -71,9 +71,22 @@ var connectCmd = &cobra.Command{
 			return runManualClient(orch, cfg, connectionCode)
 		}
 
+		// Stream logs early so connection-phase diagnostics (e.g. sympunch
+		// arming, ICE state) are visible even when StartClient fails.
+		earlyDone := make(chan struct{})
+		if verbose {
+			go display.StreamLogs(earlyDone)
+		}
+
 		if err := orch.StartClient(connectionCode); err != nil {
+			if verbose {
+				time.Sleep(600 * time.Millisecond)
+				close(earlyDone)
+				display.FlushLogs()
+			}
 			return fmt.Errorf("connect: %w", err)
 		}
+		close(earlyDone)
 
 		socksAddr := fmt.Sprintf("127.0.0.1:%d", cfg.SocksPort)
 		fmt.Fprintf(os.Stderr, "SOCKS5 proxy ready at %s\n", socksAddr)

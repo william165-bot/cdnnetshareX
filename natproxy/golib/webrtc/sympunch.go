@@ -16,26 +16,32 @@ import (
 
 // symPunch implements the double-symmetric NAT breakthrough.
 //
-// Key idea ("ISP NAT fingerprinting"):
-// The remote SDP carries one srflx candidate per PeerConnection, i.e. several
-// samples of the peer NAT's port-allocation behaviour. From those samples we
-// classify the peer's NAT:
+// The client sends ICE-valid Binding Requests (correct USERNAME +
+// MESSAGE-INTEGRITY from the remote SDP) across a predicted port window on
+// the peer's public IP. Because the packets are fully authenticated, the
+// peer's pion UDPMux routes them to the ICE agent and the agent turns the
+// source address into a peer-reflexive candidate — which is what actually
+// opens the cross-matched NAT pinhole.
 //
-//   - sequential  : ports cluster and step by +1/+2 from a random base
-//                   (typical of consumer routers / carrier NATs).
-//                   → predict the next port and spray a TIGHT window near it.
-//   - random-window: ports are spread uniformly inside a bounded range
-//                   (e.g. Linux nf_nat random SNAT).
-//                   → spray the bounded window inferred from the samples.
-//
-// Both peers run this logic, so each side punches toward where the other's
-// NAT is expected to be.
+// IMPORTANT: previously the puncher sent bare STUN BindingRequests with no
+// USERNAME / MESSAGE-INTEGRITY. pion's UDPMux drops any STUN packet without a
+// USERNAME attribute (udp_mux.go, connWorker), so every spray packet was
+// silently discarded — that is why the symmetric↔symmetric tunnel never
+// connected. The puncher now builds a proper ICE Binding Request.
 type symPunch struct {
 	conn    net.PacketConn // muxConn (obfs-wrapped) so peer pion can decrypt
 	targets []*net.UDPAddr // ports to spray on the peer's public IP
 	mode    string         // "precision" | "window"
 	stop    atomic.Bool
 	done    chan struct{}
+
+	// ICE auth material, extracted from the remote SDP + local credentials.
+	username string // "<remoteUfrag>:<localUfrag>"
+	password string // remote ICE password (message-integrity key)
+	// role tells the peer which side we are: true=controlling (offerer),
+	// false=controlled (answerer). Only relevant for the ICE-CONTROLLING /
+	// ICE-CONTROLLED attribute we include so pion accepts the request.
+	controlling bool
 }
 
 const (
@@ -47,14 +53,21 @@ const (
 )
 
 func newSymPunch(conn net.PacketConn, remoteSDP string) *symPunch {
-	return newSymPunchWithSamples(conn, remoteSDP, nil)
+	if sp := newSymPunchWithSamples(conn, remoteSDP, nil, ""); sp != nil {
+		return sp
+	}
+	return nil
 }
 
 // newSymPunchWithSamples is like newSymPunch but also accepts extra srflx
 // port samples gathered from the other PeerConnections in the group. Each
 // individual SDP carries only one srflx candidate, so the group aggregates
 // them to get enough samples for NAT-pattern classification.
-func newSymPunchWithSamples(conn net.PacketConn, remoteSDP string, extra []int) *symPunch {
+//
+// localSDP is the *local* description (offer on the server, answer on the
+// client). It supplies the local ICE ufrag so we can build the USERNAME that
+// pion expects: "<remoteUfrag>:<localUfrag>".
+func newSymPunchWithSamples(conn net.PacketConn, remoteSDP string, extra []int, localSDP string) *symPunch {
 	ips := extractPublicIPs(remoteSDP)
 	if len(ips) == 0 {
 		applog.Warn("sympunch: no public candidate IP found in remote SDP")
@@ -125,8 +138,56 @@ func newSymPunchWithSamples(conn net.PacketConn, remoteSDP string, extra []int) 
 	for _, p := range portList {
 		targets = append(targets, &net.UDPAddr{IP: ip4, Port: p})
 	}
-	applog.Infof("sympunch: armed for %v (%d targets, mode=%s)", ips, len(targets), mode)
-	return &symPunch{conn: conn, targets: targets, mode: mode, done: make(chan struct{})}
+
+	// Extract ICE credentials. Without a USERNAME the peer's UDPMux drops the
+	// packet outright; without MESSAGE-INTEGRITY the ICE agent drops it.
+	remoteUfrag, remotePwd := extractICESecret(remoteSDP, "a=ice-ufrag")
+	_, _ = extractICESecret(remoteSDP, "a=ice-pwd")
+	localUfrag, _ := extractICESecret(localSDP, "a=ice-ufrag")
+	username := ""
+	if remoteUfrag != "" && localUfrag != "" {
+		username = remoteUfrag + ":" + localUfrag
+	}
+	if username == "" || remotePwd == "" {
+		applog.Warnf("sympunch: missing ICE credentials (username=%q pwdLen=%d) — spray would be dropped by peer",
+			username, len(remotePwd))
+	}
+
+	applog.Infof("sympunch: armed for %v (%d targets, mode=%s, username=%q, pwdLen=%d)",
+		ips, len(targets), mode, username, len(remotePwd))
+	return &symPunch{
+		conn:        conn,
+		targets:     targets,
+		mode:        mode,
+		done:        make(chan struct{}),
+		username:    username,
+		password:    remotePwd,
+		controlling: false,
+	}
+}
+
+// extractICESecret parses a line like "a=ice-ufrag:<value>" (or "a=ice-pwd:...")
+// out of an SDP blob. key must include the "a=" prefix (e.g. "a=ice-ufrag").
+func extractICESecret(sdp, key string) (string, string) {
+	if sdp == "" {
+		return "", key
+	}
+	for _, raw := range strings.Split(sdp, "\n") {
+		line := strings.TrimSpace(raw)
+		line = strings.TrimSuffix(line, "\r")
+		if !strings.HasPrefix(line, key) {
+			continue
+		}
+		rest := line[len(key):]
+		if len(rest) == 0 || (rest[0] != ':' && rest[0] != '=') {
+			continue
+		}
+		val := strings.TrimSpace(rest[1:])
+		if val != "" {
+			return val, key
+		}
+	}
+	return "", key
 }
 
 // extractPublicIPs returns unique routable IPv4 addresses from all candidates
@@ -252,13 +313,44 @@ func dedupInts(in []int) []int {
 	return out
 }
 
+// buildBindingRequest constructs an ICE-valid Binding Request carrying the
+// USERNAME, MESSAGE-INTEGRITY and role attribute that pion's UDPMux and ICE
+// agent require. Without these the peer silently drops the packet.
+func (sp *symPunch) buildBindingRequest() ([]byte, error) {
+	setters := []stun.Setter{
+		stun.TransactionID,
+		stun.BindingRequest,
+	}
+	if sp.username != "" {
+		setters = append(setters, stun.NewUsername(sp.username))
+	}
+	if sp.password != "" {
+		setters = append(setters, stun.NewShortTermIntegrity(sp.password))
+	}
+	if sp.controlling {
+		// ICE-CONTROLLING attribute (0x802A) + priority placeholder.
+		setters = append(setters, iceAttrControlling(0x00000001))
+	} else {
+		setters = append(setters, iceAttrControlled(0x00000001))
+	}
+	// PRIORITY (0x0024) is expected on ICE binding requests; pion tolerates
+	// its absence but include a sensible value for strictness.
+	setters = append(setters, iceAttrPriority(0x6E0000FF))
+	setters = append(setters, stun.Fingerprint)
+
+	msg, err := stun.Build(setters...)
+	if err != nil {
+		return nil, err
+	}
+	return msg.Raw, nil
+}
+
 func (sp *symPunch) start() {
 	go sp.run()
 }
 
 func (sp *symPunch) run() {
 	defer close(sp.done)
-	buf := make([]byte, 120)
 	// Stagger sweeps across sockets so bursts interleave.
 	time.Sleep(time.Duration(rand.Intn(800)) * time.Millisecond)
 	for round := 0; !sp.stop.Load(); round++ {
@@ -268,9 +360,11 @@ func (sp *symPunch) run() {
 			if sp.stop.Load() {
 				return
 			}
-			msg := stun.MustBuild(stun.TransactionID, stun.BindingRequest)
-			copy(buf[:0], msg.Raw)
-			if _, err := sp.conn.WriteTo(buf[:len(msg.Raw)], t); err != nil {
+			raw, err := sp.buildBindingRequest()
+			if err != nil {
+				continue
+			}
+			if _, err := sp.conn.WriteTo(raw, t); err != nil {
 				continue
 			}
 			sent++

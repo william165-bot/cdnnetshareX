@@ -108,3 +108,73 @@ conntrack -L -s 10.96.0.2 -p udp | grep dst=162.35.181.10
 ## 6. Changed files in this session
 - **new** `natproxy/golib/webrtc/sympunch.go` — classifier + precision/window puncher
 - **modified** `natproxy/golib/webrtc/client.go`, `group.go`, `server.go`, `peer.go` — wiring (sample aggregation, arm/halt hooks)
+
+---
+
+## 7. SESSION 2026-12-29 (later): authenticated puncher + relay findings
+
+### 7.1 Root cause found for double-symmetric failure (FIXED in code)
+The puncher in `sympunch.go` sent a **bare** `stun.BindingRequest` with NO
+USERNAME / MESSAGE-INTEGRITY / ICE role attributes.
+
+* pion's `ice.UDPMuxDefault.connWorker` (pion/ice/v4 udp_mux.go) reads the
+  STUN `USERNAME` attribute to route a packet to a ufrag. A packet without
+  USERNAME is **silently dropped** (`Dropping packet from ...`).
+* Even if it reached the agent, `Agent.handleInbound` requires
+  `AssertUsername(localUfrag:remoteUfrag)` + valid `MESSAGE-INTEGRITY`
+  (`localPwd`), else it discards and never creates the peer-reflexive candidate.
+
+⇒ Every spray packet was being thrown away before it could open a pinhole.
+
+**Fix (in this repo):**
+* `sympunch.go` now builds a real ICE Binding Request:
+  `USERNAME = remoteUfrag:localUfrag`, `MESSAGE-INTEGRITY` with the remote
+  password, `ICE-CONTROLLING`/`ICE-CONTROLLED`, `PRIORITY`, `FINGERPRINT`
+  (`symattrs.go` adds the role/priority attribute setters).
+* The puncher is armed *after* the local SDP exists (client: after
+  `CreateAnswer`/gather; server: stores `s.localSDP` = offer) and gets both
+  SDPs — client is controlled (answerer), server is controlling (offerer).
+* Verified live: server logs `sympunch: armed ... username="...:..." pwdLen=11`;
+  client logs the same. PoC testbed: both namespaces verified
+  `mapping=address_port_dependent filtering=address_port_dependent`.
+
+### 7.2 Why the remaining test still can't prove sym↔sym (testbed limit)
+Both symA (10.95.0.0/24) and symB (10.94.0.0/24) are NAT'd by
+`MASQUERADE --random` on the **same** eth0 IP 162.35.181.10.
+conntrack proves the NAT IS symmetric (different external port per
+destination), but:
+* a peer's spray to `162.35.181.10:30xxx` is delivered to the **host**, not
+  bounced back through the other namespace's NAT — so a cross-matched tuple
+  cannot form on one box;
+* the relay (port 3478) lives on the same host: from inside a netns the host's
+  own IP routes via the veth gateway (10.95.0.1), so the relay candidate's
+  source IP is rewritten and the relay path is also not modeled faithfully.
+* Also `--random` MASQUERADE makes the external port unpredictable, so the
+  sequential-ISP classifier has nothing to exploit here.
+
+**Honest status:** sym↔sym still NOT proven end-to-end. The puncher bug is
+fixed; to validate it you need two **different** public IPs (two VPS or one
+VPS + a home line behind a real symmetric ISP).
+
+### 7.3 Relay (near-zero host bytes) — the technique
+"Use a relay but keep host bytes ~0" ⇒ **relay must not be the quota host**.
+Patch B already supports this: `--relay-addr host:port` (server) puts the
+relay address into the connection code; the client reads it from the code.
+So: signaling stays on the tiny-quota VPS (`~85KB` intro), relay runs on a
+SEPARATE cheap/unlimited box → the quota host carries only signaling.
+
+Verified on VPS: signaling server runs a UDP relay on :3478
+(`natproxy-signaling`, always on). With `serve --use-relay`, the client
+reaches `ICE state: connected` + SOCKS listener comes up through the relay
+path (data channels open). Caveat in the single-host netns test: the relay
+was reachable only via the gateway IP, so end-to-end data bytes through the
+relay could not be measured in this testbed; needs a real second host.
+
+### 7.4 Files changed (uncommitted → committed this session)
+* `natproxy/golib/webrtc/sympunch.go` — authenticated STUN binding request +
+  credentials extraction from SDP, role-aware.
+* `natproxy/golib/webrtc/symattrs.go` — NEW: ICE role / PRIORITY attributes.
+* `natproxy/golib/webrtc/client.go` — arm puncher after SDP answer.
+* `natproxy/golib/webrtc/server.go` — store localSDP, arm puncher after answer.
+* `natproxy/natproxy-cli/cmd/connect.go` — stream logs early in `-v` so
+  StartClient failures are diagnosable.

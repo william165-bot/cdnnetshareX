@@ -153,15 +153,9 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 		return nil, "", fmt.Errorf("set remote description: %w", err)
 	}
 
-	// Double-symmetric NAT breakthrough: spray STUN bursts from this socket
-	// across a bounded port window on the peer's public IP. The peer runs the
-	// same patch, so flows match anti-symmetrically and real ICE traffic
-	// starts through the established pinholes. Stops as soon as ICE connects.
-	symPuncher := newSymPunchWithSamples(c.punchConn, sdpOffer, c.symSamples)
-	if symPuncher != nil {
-		c.symPuncher = symPuncher
-		symPuncher.start()
-	}
+	// (The double-symmetric NAT puncher is armed AFTER the local answer SDP is
+	// built — see below — because it needs our local ICE ufrag for the
+	// USERNAME attribute.)
 
 	if c.transportMode == TransportMediaStream {
 		// Phase 11: Media stream transport — add RTP tracks before SDP answer
@@ -308,6 +302,16 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 		if strings.HasPrefix(line, "a=candidate:") || strings.HasPrefix(line, "a=end-of-candidates") {
 			applog.Infof("webrtc client: SDP → %s", line)
 		}
+	}
+
+	// Double-symmetric NAT breakthrough: arm the authenticated puncher now
+	// that we have both the remote offer and our local answer (needed for ICE
+	// credentials: USERNAME = remoteUfrag:localUfrag, password = remotePwd).
+	// Client is the ICE *controlled* side (answerer).
+	if symPuncher := newSymPunchWithSamples(c.punchConn, sdpOffer, c.symSamples, sdpAnswer); symPuncher != nil {
+		symPuncher.controlling = false
+		c.symPuncher = symPuncher
+		symPuncher.start()
 	}
 
 	return c, sdpAnswer, nil
