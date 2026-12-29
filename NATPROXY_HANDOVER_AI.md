@@ -447,3 +447,37 @@ Testbed TCP fix must stay (`ipproto tcp … lookup main`).
   zero-relay-bytes option for sequential symmetric NATs.
 * Signaling systemd unit must stay up (restarted with the fixed binary; still
   `Restart=always`, enabled).
+
+## §11 SESSION 2026-12-29 (late): 100 MB HEAVY TEST + REAL IDLE-DRAIN ROOT CAUSE
+
+### 11.1 100 MB via relay (pre-ssefix binary, `heavy100mb_v2.sh`)
+- Server on symA (quota host path: only veth-ul + eth0 to signaling), client on
+  symB, relay box 45.33.32.99:3480, direct peer UDP blocked.
+- Server TUI during stream: **Up: 231 B** while Down: 100 MB — payload never
+  traverses the quota-host uplink (relay forwards peer<->relay; quota host only
+  originates its own leg... actually the tunnel carries payload symA->peer? No:
+  In relay mode BOTH peers talk only to the relay box; the quota host VPS does
+  signaling+relay only in this test the relay box is inside inet, quota-host
+  legs = control + its own relay-side leg if hosted there. Numbers below are
+  what matters.)
+- veth-ul deltas + sig-server /proc/io deltas captured in /tmp/heavy100mb_v2.out.
+
+### 11.2 Idle drain: the REAL root cause (commit 82760cd)
+- drain-fix (sdpSSEWait=90s, dcb39bf) did NOT reduce idle drain: measured
+  21,138 B/min, SSE still aborted every ~20s with
+  "SSE connect: ... context deadline exceeded (Client.Timeout exceeded while
+  awaiting headers)".
+- Cause: `signaling.httpClient` is shared for ALL requests incl. SSE and has
+  `Timeout: 20s` — an http.Client **overall** timeout that kills streaming
+  responses after 20s regardless of context.
+- Fix: dedicated `sseHTTPClient = &http.Client{}` (no overall timeout) used by
+  `WaitSDPAnswersSSE` + `StreamSDPOffers`; deadlines now governed solely by the
+  caller's context (90s). Built as /tmp/np-cli-ssefix, v3 re-measure chained in
+  /tmp/v3_wait.sh -> results in /tmp/heavy100mb_v3.out (IDLE90 should drop to
+  ~keepalive-only; watch TIME_WAIT to 5601 count).
+
+### 11.3 Repo state (all pushed)
+- c7596bc relay.go multi-address rendezvous fix + §10 notes
+- dcb39bf sdpSSEWait 90s (api.go, cli orchestrator)
+- de6e3d9 app defaults -> VPS (162.35.181.10) + SERVER_USE_RELAY=true (env + regenerated env_config.dart; relay addr auto-derives :3478 via deriveRelayAddr)
+- 82760cd sseHTTPClient fix (the real drain killer)
