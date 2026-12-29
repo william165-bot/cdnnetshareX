@@ -194,6 +194,19 @@ func (g *ServerGroup) GetChannelCount() int {
 	return total
 }
 
+// ViaRelay counts live client PCs connected through the relay.
+func (g *ServerGroup) ViaRelay() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, s := range g.servers {
+		if s.IsAlive() && s.ViaRelay() {
+			n++
+		}
+	}
+	return n
+}
+
 // GetStats returns aggregated byte counters across all PCs.
 func (g *ServerGroup) GetStats() (bytesUp, bytesDown int64) {
 	g.mu.Lock()
@@ -492,6 +505,18 @@ func (g *ClientGroup) GetStreamCount() int {
 		total += c.GetStreamCount()
 	}
 	return total
+}
+
+// ViaRelay reports whether any live client PC is connected through the relay.
+func (g *ClientGroup) ViaRelay() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, c := range g.clients {
+		if c.IsAlive() && c.ViaRelay() {
+			return true
+		}
+	}
+	return false
 }
 
 // ServeSocks5 starts a local SOCKS5 listener that load-balances across

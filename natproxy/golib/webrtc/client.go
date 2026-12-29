@@ -39,6 +39,7 @@ type Client struct {
 	failedOnce    sync.Once
 	stopOnce      sync.Once
 	iceAlive      atomic.Bool
+	viaRelay      atomic.Bool // true when selected candidate pair uses a relay candidate
 	mu            sync.Mutex
 
 	// Configurable settings
@@ -213,11 +214,40 @@ func StartClient(sdpOffer string, iceServers []string, protectFn func(int) bool,
 		})
 	}
 
+	// Track relay vs direct for the UI: on connect, inspect the selected
+	// candidate pair from the stats report (pion v4 exposes no public
+	// OnSelectedCandidatePairChange on PeerConnection).
 	result.pc.OnICEConnectionStateChange(func(state pionwebrtc.ICEConnectionState) {
 		applog.Infof("webrtc client: ICE state: %s", state.String())
 		switch state {
 		case pionwebrtc.ICEConnectionStateConnected, pionwebrtc.ICEConnectionStateCompleted:
 			c.iceAlive.Store(true)
+			if relay, known := selectedPairViaRelay(result.pc); known {
+				if relay {
+					c.viaRelay.Store(true)
+					applog.Info("webrtc client: connected via RELAY")
+				} else {
+					applog.Info("webrtc client: connected DIRECT")
+				}
+			} else {
+				go func(pc *pionwebrtc.PeerConnection) {
+					for i := 0; i < 5; i++ {
+						time.Sleep(time.Second)
+						if !c.iceAlive.Load() {
+							return
+						}
+						if relay, known := selectedPairViaRelay(pc); known {
+							if relay {
+								c.viaRelay.Store(true)
+								applog.Info("webrtc client: connected via RELAY")
+							} else {
+								applog.Info("webrtc client: connected DIRECT")
+							}
+							return
+						}
+					}
+				}(result.pc)
+			}
 			if c.symPuncher != nil {
 				c.symPuncher.halt()
 			}
@@ -412,6 +442,10 @@ func (c *Client) GetStreamCount() int {
 	return total
 }
 
+// ViaRelay reports whether the selected ICE candidate pair uses a relay
+// candidate (i.e. traffic goes through the UDP relay, not direct P2P).
+func (c *Client) ViaRelay() bool { return c.viaRelay.Load() }
+
 // IsAlive returns true if the ICE connection is connected/completed.
 func (c *Client) IsAlive() bool {
 	return c.iceAlive.Load()
@@ -561,4 +595,49 @@ func (c *Client) Stop() {
 		}
 		applog.Infof("webrtc client: stopped (%d channels closed)", len(sessions))
 	})
+}
+
+// selectedPairViaRelay inspects the peer connection stats for the ICE
+// transport's selected candidate pair and reports whether either side is a
+// relay candidate. Second return value false means "not yet known" (e.g.
+// called too early after connect — pion populates stats asynchronously).
+func selectedPairViaRelay(pc *pionwebrtc.PeerConnection) (relay bool, known bool) {
+	if pc == nil {
+		return false, false
+	}
+	report := pc.GetStats()
+	var selPairID string
+	for _, s := range report {
+		if it, ok := s.(pionwebrtc.TransportStats); ok {
+			if it.SelectedCandidatePairID != "" {
+				selPairID = it.SelectedCandidatePairID
+				break
+			}
+		}
+	}
+	if selPairID == "" {
+		return false, false
+	}
+	var localID, remoteID string
+	for _, s := range report {
+		if cp, ok := s.(pionwebrtc.ICECandidatePairStats); ok && cp.ID == selPairID {
+			localID, remoteID = cp.LocalCandidateID, cp.RemoteCandidateID
+			break
+		}
+	}
+	if localID == "" && remoteID == "" {
+		return false, false
+	}
+	found := false
+	for _, s := range report {
+		if cs, ok := s.(pionwebrtc.ICECandidateStats); ok {
+			if cs.ID == localID || cs.ID == remoteID {
+				found = true
+				if cs.CandidateType == pionwebrtc.ICECandidateTypeRelay {
+					return true, true
+				}
+			}
+		}
+	}
+	return false, found
 }

@@ -43,6 +43,7 @@ class _ServerScreenState extends State<ServerScreen>
   int _dataChannels = 0;
   int _peerConnections = 0;
   int _smuxStreams = 0;
+  int _relayedPeers = 0;
   List<int> _streamDist = [];
   String? _error;
   String _listingId = '';
@@ -97,6 +98,7 @@ class _ServerScreenState extends State<ServerScreen>
         _uptimeSec = 0;
         _goroutines = 0;
         _heapMB = 0;
+        _relayedPeers = 0;
         _dataChannels = 0;
         _peerConnections = 0;
         _smuxStreams = 0;
@@ -149,6 +151,7 @@ class _ServerScreenState extends State<ServerScreen>
             _dataChannels = status['dataChannels'] as int? ?? 0;
             _peerConnections = status['peerConnections'] as int? ?? 0;
             _smuxStreams = status['smuxStreams'] as int? ?? 0;
+            _relayedPeers = status['relayedPeers'] as int? ?? 0;
             _streamDist = (status['streamDist'] as List<dynamic>?)
                     ?.map((e) => (e as num).toInt())
                     .toList() ??
@@ -359,6 +362,7 @@ class _ServerScreenState extends State<ServerScreen>
         _uptimeSec = 0;
         _goroutines = 0;
         _heapMB = 0;
+        _relayedPeers = 0;
         _dataChannels = 0;
         _peerConnections = 0;
         _smuxStreams = 0;
@@ -406,6 +410,7 @@ class _ServerScreenState extends State<ServerScreen>
             _dataChannels = status['dataChannels'] as int? ?? 0;
             _peerConnections = status['peerConnections'] as int? ?? 0;
             _smuxStreams = status['smuxStreams'] as int? ?? 0;
+            _relayedPeers = status['relayedPeers'] as int? ?? 0;
             _streamDist = (status['streamDist'] as List<dynamic>?)
                     ?.map((e) => (e as num).toInt())
                     .toList() ??
@@ -727,7 +732,8 @@ class _ServerScreenState extends State<ServerScreen>
                       if (_isRunning) ...[
                         Text(
                           'Peers: $_clientCount active'
-                          '${_totalPeers > 0 ? ' / $_totalPeers total' : ''}',
+                          '${_totalPeers > 0 ? ' / $_totalPeers total' : ''}'
+                          '${_relayedPeers > 0 ? ' 🔁 $_relayedPeers via relay' : (_clientCount > 0 ? ' ⚡ direct' : '')}',
                         ),
                         Text(
                           'Upload: ${_formatBytes(_bytesUp)}'

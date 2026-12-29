@@ -38,6 +38,7 @@ class _ClientScreenState extends State<ClientScreen>
   int _smuxStreams = 0;
   int _dataChannels = 0;
   int _peerConnections = 0;
+  bool _viaRelay = false;
   String? _error;
   ClientSettings _settings = const ClientSettings();
   final List<LogEntry> _logEntries = [];
@@ -85,6 +86,7 @@ class _ClientScreenState extends State<ClientScreen>
         _rateDown = 0;
         _uptimeSec = 0;
         _smuxStreams = 0;
+        _viaRelay = false;
         _dataChannels = 0;
         _peerConnections = 0;
         _latencyMs = null;
@@ -429,6 +431,7 @@ class _ClientScreenState extends State<ClientScreen>
             _smuxStreams = status['smuxStreams'] as int? ?? 0;
             _dataChannels = status['dataChannels'] as int? ?? 0;
             _peerConnections = status['peerConnections'] as int? ?? 0;
+            _viaRelay = status['viaRelay'] as bool? ?? false;
           });
         }
       } catch (e) {
@@ -694,6 +697,18 @@ class _ClientScreenState extends State<ClientScreen>
                         if (_peerConnections > 0 || _dataChannels > 0 || _smuxStreams > 0)
                           Text(
                             'PCs: $_peerConnections, Channels: $_dataChannels, Streams: $_smuxStreams',
+                          ),
+                        if (_isConnected)
+                          Text(
+                            _viaRelay
+                                ? 'Connection: Via relay 🔁'
+                                : 'Connection: Direct P2P ⚡',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _viaRelay
+                                  ? Colors.orange.shade700
+                                  : Colors.green.shade700,
+                            ),
                           ),
                         const SizedBox(height: 4),
                         Row(

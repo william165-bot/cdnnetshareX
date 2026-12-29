@@ -1458,6 +1458,7 @@ func GetServerStatus() string {
 	var bytesUp, bytesDown int64
 	var dataChannels, peerConns int
 	var streamDist []int
+	var relayedPCs int
 
 	switch serverMethod {
 	case "holepunch":
@@ -1469,6 +1470,7 @@ func GetServerStatus() string {
 			dataChannels = activeWebRTCServerGroup.GetChannelCount()
 			peerConns = activeWebRTCServerGroup.Count()
 			streamDist = activeWebRTCServerGroup.GetStreamDistribution()
+			relayedPCs = activeWebRTCServerGroup.ViaRelay()
 		}
 		for _, g := range drainingWebRTCServerGroups {
 			clientCount += g.GetClientCount()
@@ -1506,6 +1508,7 @@ func GetServerStatus() string {
 		"heapMB":       heapMB,
 		"dataChannels":    dataChannels,
 		"peerConnections": peerConns,
+		"relayedPeers":    relayedPCs,
 		"smuxStreams":     clientCount,
 		"streamDist":      streamDist,
 	}
@@ -2480,10 +2483,12 @@ func GetClientStatus() string {
 	}
 
 	var smuxStreams, dataChannels, peerConns int
+	var viaRelay bool
 	if activeWebRTCClientGroup != nil {
 		smuxStreams = activeWebRTCClientGroup.GetStreamCount()
 		dataChannels = activeWebRTCClientGroup.GetChannelCount()
 		peerConns = activeWebRTCClientGroup.Count()
+		viaRelay = activeWebRTCClientGroup.ViaRelay()
 	}
 
 	status := map[string]interface{}{
@@ -2497,6 +2502,7 @@ func GetClientStatus() string {
 		"smuxStreams":     smuxStreams,
 		"dataChannels":    dataChannels,
 		"peerConnections": peerConns,
+		"viaRelay":        viaRelay,
 	}
 
 	data, _ := json.Marshal(status)

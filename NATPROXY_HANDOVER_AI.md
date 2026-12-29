@@ -509,3 +509,18 @@ Full chain verified:
 - FIX (this commit): StartServerManual previously ignored cfg.RelayAddr and
   always derived from signaling — now explicit addr wins (parity with
   holepunch path). go build ./... RC=0 on VPS (/tmp/np/golib).
+
+## §13 TRAFFIC COUNTERS + RELAY/DIRECT INDICATOR (UI)
+Already present: Upload/Download totals + live rates on BOTH server_screen and
+client_screen (polled from GetServerStatus/GetClientStatus bytesUp/bytesDown).
+Added in this commit:
+- webrtc client/server: on ICE connected, pion stats report is inspected
+  (TransportStats.SelectedCandidatePairID -> ICECandidatePairStats ->
+  ICECandidateStats.CandidateType==relay) with a 5x1s retry goroutine since
+  pion v4.1.2 has no public OnSelectedCandidatePairChange on PeerConnection.
+  Stored in viaRelay atomic per PC; group accessors ClientGroup.ViaRelay() bool
+  and ServerGroup.ViaRelay() int (count of relayed live PCs).
+- Status JSON: client "viaRelay":bool, server "relayedPeers":int.
+- UI: client screen shows 'Connection: Via relay 🔁' or 'Direct P2P ⚡';
+  server screen Peers line appends '🔁 N via relay' / '⚡ direct'.
+- go build ./... RC=0 (VPS /tmp/np/golib).

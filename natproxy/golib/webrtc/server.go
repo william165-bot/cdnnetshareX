@@ -74,6 +74,7 @@ type Server struct {
 	connectedOnce sync.Once
 	failedOnce    sync.Once
 	iceAlive      atomic.Bool // true when ICE is connected/completed
+	viaRelay      atomic.Bool // true when selected candidate pair uses a relay candidate
 	bytesUp       atomic.Int64 // bytes relayed: client → internet
 	bytesDown     atomic.Int64 // bytes relayed: internet → client
 	mu            sync.Mutex
@@ -249,6 +250,32 @@ func StartServer(iceServers []string, obfsKey []byte, relayAddr string, sessionI
 		switch state {
 		case pionwebrtc.ICEConnectionStateConnected, pionwebrtc.ICEConnectionStateCompleted:
 			s.iceAlive.Store(true)
+			if relay, known := selectedPairViaRelay(result.pc); known {
+				if relay {
+					s.viaRelay.Store(true)
+					applog.Info("webrtc server: client connected via RELAY")
+				} else {
+					applog.Info("webrtc server: client connected DIRECT")
+				}
+			} else {
+				go func(pc *pionwebrtc.PeerConnection) {
+					for i := 0; i < 5; i++ {
+						time.Sleep(time.Second)
+						if !s.iceAlive.Load() {
+							return
+						}
+						if relay, known := selectedPairViaRelay(pc); known {
+							if relay {
+								s.viaRelay.Store(true)
+								applog.Info("webrtc server: client connected via RELAY")
+							} else {
+								applog.Info("webrtc server: client connected DIRECT")
+							}
+							return
+						}
+					}
+				}(result.pc)
+			}
 			if s.symPuncher != nil {
 				s.symPuncher.halt()
 			}
@@ -434,6 +461,9 @@ func (s *Server) GetChannelCount() int {
 	defer s.mu.Unlock()
 	return len(s.sessions)
 }
+
+// ViaRelay reports whether this PC's selected candidate pair uses a relay.
+func (s *Server) ViaRelay() bool { return s.viaRelay.Load() }
 
 // IsAlive returns true if the ICE connection is in connected or completed state.
 func (s *Server) IsAlive() bool {
